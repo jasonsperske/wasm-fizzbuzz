@@ -160,6 +160,15 @@
       <p class="dos-section-label">&#x25BA; STATUS</p>
       <p id="focushint"></p>
     </div>
+    <div class="dos-box" id="vrBox" hidden>
+      <p class="dos-section-label">&#x25BA; VIRTUAL REALITY</p>
+      <p><button id="enterVR">ENTER VR</button> &nbsp;Keep playing on the 486 in your bedroom</p>
+      <p>Left stick: move &nbsp; Right stick: turn &nbsp; Left trigger: run</p>
+      <p>Right trigger: shoot &nbsp; Right grip: next weapon</p>
+      <p>A: open gates / confirm &nbsp; B: menu &nbsp; X: map &nbsp; Y: answer "yes"</p>
+      <p>Lost? There is a door behind you. Turn around (or squeeze the left grip), point at it and pull the trigger.</p>
+      <p class="dim">While you face away from the monitor, the sticks move you around the room. Click the left stick to sit back down.</p>
+    </div>
     <div class="dos-box">
       <p class="dos-section-label">&#x25BA; CONTROLS</p>
       <p>
@@ -264,6 +273,22 @@
               }
             })
         });
+    });
+
+    // The bedroom door in VR (vr/session.js) works from any level. Until it is
+    // registered as "bedroom", the registry refuses it by name, so knock without one.
+    const bedroomDoor = 'bedroom';
+    const isBedroomRegistered = async () => {
+      const url = `https://backrooms.zone/rooms/doors?room_url=${encodeURIComponent('https://jasonsperske.github.io/doom/')}`;
+      const doors = await (await fetch(url, { signal: AbortSignal.timeout(3000) })).json();
+      return doors.some(({ game_door_id }) => game_door_id === bedroomDoor);
+    };
+    document.addEventListener('doomBedroomDoor', async () => {
+      if (await isBedroomRegistered().catch(() => false)) {
+        handleBackroomsDoor(episode, level, bedroomDoor)();
+      } else {
+        window.location.href = 'https://backrooms.zone/door';
+      }
     });
 
     document.addEventListener('doomQuit', () => {
