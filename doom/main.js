@@ -33,7 +33,32 @@ const canvas = document.getElementById('screen');
 const doom_screen_width = 320 * 2;
 const doom_screen_height = 200 * 2;
 
+// While a VR session runs, it owns the main loop and receives the frames
+// instead of the canvas: { onFrame(rgbaBytes) }.  See vr/session.js.
+let _vr = null;
+let _vrDrew = false;     // has the current tick drawn yet?
+let _vrClockReads = 0;   // clock reads since the last draw
+let _clockSkew = 0;      // ms that Doom's clock is ahead of performance.now()
+
+// Doom busy-waits between the frames of its screen melt, about a second in all,
+// which would freeze the headset.  Nothing else polls the clock right after
+// drawing, so in VR that wait is skipped by moving the clock on one tic.  The
+// VR session plays the melt back at normal speed and then returns the time.
+function doomClock() {
+    if (_vr && _vrDrew && ++_vrClockReads > 8) {
+        _vrClockReads = 0;
+        _clockSkew += 1000 / 35;
+    }
+    return performance.now() + _clockSkew;
+}
+
 function drawCanvas(ptr) {
+    if (_vr) {
+        _vrDrew = true;
+        _vrClockReads = 0;
+        _vr.onFrame(new Uint8Array(memory.buffer, ptr, doom_screen_width * doom_screen_height * 4));
+        return;
+    }
     var doom_screen = new Uint8ClampedArray(memory.buffer, ptr, doom_screen_width * doom_screen_height * 4)
     var render_screen = new ImageData(doom_screen, doom_screen_width, doom_screen_height)
     var ctx = canvas.getContext('2d');
@@ -47,7 +72,7 @@ var importObject = {
         js_console_log: appendOutput("log"),
         js_stdout: appendOutput("stdout"),
         js_stderr: appendOutput("stderr"),
-        js_milliseconds_since_start: () => performance.now(),
+        js_milliseconds_since_start: doomClock,
         js_draw_screen: drawCanvas,
     },
     env: {
@@ -223,7 +248,7 @@ function ensureAudio() {
 // of "has focus" so background browser chrome / DevTools don't silence audio.
 function updateFocusGain() {
     if (!focusGain || !audioCtx) return;
-    const hasFocus = !document.hidden && document.hasFocus();
+    const hasFocus = _vr || (!document.hidden && document.hasFocus());
     const target   = hasFocus ? 1.0 : 0.25;
     focusGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.05);
 }
@@ -724,12 +749,45 @@ WebAssembly.instantiateStreaming(fetch('/doom/doom.wasm'), importObject)
             printFocusInHint();
 
             /*Main game loop*/
-            function step(timestamp) {
+            function tick() {
                 obj.instance.exports.doom_loop_step();
                 obj.instance.exports.check_linedef_crossings();
+            }
+            function step(timestamp) {
+                if (_vr) return; // the VR session calls tick() until it ends
+                tick();
                 if (_doomRunning) window.requestAnimationFrame(step);
             }
             window.requestAnimationFrame(step);
+
+            /*VR: the same running game, shown on a monitor in a bedroom.  Only
+              browsers that can enter VR download any of it.*/
+            navigator.xr?.isSessionSupported('immersive-vr').then(async supported => {
+                if (!supported) return;
+                const { offerVR } = await import('/doom/vr/session.js');
+                offerVR({
+                    width: doom_screen_width,
+                    height: doom_screen_height,
+                    exports: obj.instance.exports,
+                    keyDown,
+                    keyUp,
+                    // Take over the main loop, or hand it back with null.
+                    drive(vr) {
+                        _vr = vr;
+                        updateFocusGain();
+                        if (!vr && _doomRunning) window.requestAnimationFrame(step);
+                    },
+                    // Run the game up to now.  Returns the ms of melt it skipped.
+                    tick() {
+                        if (!_doomRunning) return 0;
+                        const before = _clockSkew;
+                        _vrDrew = false;
+                        tick();
+                        return _clockSkew - before;
+                    },
+                    returnTime(ms) { _clockSkew -= ms; },
+                });
+            }).catch(err => console.warn('[doom] VR unavailable:', err));
         };
 
         /*Return a snapshot of the player's current position, facing angle, and level.
